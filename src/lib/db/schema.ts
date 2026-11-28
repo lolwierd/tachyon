@@ -436,9 +436,8 @@ export const workerHeartbeat = sqliteTable("worker_heartbeat", {
   lastSeenAt: integer("last_seen_at", { mode: "timestamp" }).notNull(),
 });
 
-export const passkeyOwner = sqliteTable("passkey_owner", {
-  owner: integer("owner").primaryKey(),
-  id: text("id").notNull(),
+export const passkeyCredential = sqliteTable("passkey_credential", {
+  id: text("id").primaryKey(),
   publicKey: blob("public_key", { mode: "buffer" }).notNull(),
   counter: integer("counter").notNull(),
 });
@@ -449,3 +448,7 @@ export const passkeyChallenge = sqliteTable("passkey_challenge", {
   enrollment: integer("enrollment", { mode: "boolean" }).notNull(),
   expires: integer("expires").notNull(),
 }, (table) => [index("passkey_challenge_expires_idx").on(table.expires)]);
+
+export const passkeyEnrollment = sqliteTable("passkey_enrollment", {
+  digest: text("digest").primaryKey(),
+});

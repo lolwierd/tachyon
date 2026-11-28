@@ -7,9 +7,9 @@ const token = "a".repeat(64);
 
 vi.mock("@simplewebauthn/server", async (load) => ({
   ...await load<typeof import("@simplewebauthn/server")>(),
-  verifyRegistrationResponse: vi.fn(async () => ({
+  verifyRegistrationResponse: vi.fn(async ({ response }) => ({
     verified: true,
-    registrationInfo: { credential: { id: "owner", publicKey: new Uint8Array([1, 2]), counter: 0 } },
+    registrationInfo: { credential: { id: response.id ?? "owner", publicKey: new Uint8Array([1, 2]), counter: 0 } },
   })),
   verifyAuthenticationResponse: vi.fn(async () => ({
     verified: true,
@@ -49,10 +49,21 @@ describe("owner passkey", () => {
     expect(enrolled.headers.get("set-cookie")).toContain("__Host-tachyon-session=");
     expect((await post("register-options", { token })).status).toBe(403);
 
+    const secondToken = "c".repeat(64);
+    vi.stubEnv("TACHYON_ENROLLMENT_TOKEN", secondToken);
+    const secondOptions = await post("register-options", { token: secondToken });
+    expect((await secondOptions.json()).excludeCredentials).toEqual([{ id: "owner", type: "public-key" }]);
+    const secondCookie = secondOptions.headers.get("set-cookie")?.split(";")[0];
+    expect((await post("register", { token: secondToken, response: { id: "second" } }, secondCookie)).status).toBe(200);
+    vi.stubEnv("TACHYON_ENROLLMENT_FILE", "/nonexistent/tachyon-test-token");
+    expect((await post("register-options", { token: secondToken })).status).toBe(403);
+
     const loginOptions = await post("login-options", {});
+    expect((await loginOptions.json()).allowCredentials.map(({ id }: { id: string }) => id).sort())
+      .toEqual(["owner", "second"]);
     expect(loginOptions.status).toBe(200);
     const loginCookie = loginOptions.headers.get("set-cookie")?.split(";")[0];
-    expect((await post("login", { response: {} }, loginCookie)).status).toBe(200);
-    expect((await post("login", { response: {} }, loginCookie)).status).toBe(400);
+    expect((await post("login", { response: { id: "owner" } }, loginCookie)).status).toBe(200);
+    expect((await post("login", { response: { id: "owner" } }, loginCookie)).status).toBe(400);
   });
 });

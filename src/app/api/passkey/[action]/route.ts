@@ -1,4 +1,5 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { NextRequest, NextResponse } from "next/server";
 import {
   generateAuthenticationOptions,
@@ -8,7 +9,7 @@ import {
   type WebAuthnCredential,
 } from "@simplewebauthn/server";
 import { and, count, eq, gt, lte } from "drizzle-orm";
-import { passkeyChallenge, passkeyOwner } from "@/lib/db/schema";
+import { passkeyChallenge, passkeyCredential, passkeyEnrollment } from "@/lib/db/schema";
 import { getDb } from "@/lib/db";
 import { createSession, passkeyOrigin, sessionCookie, sessionDuration, sessionSecret } from "@/lib/server/passkey-session";
 
@@ -21,7 +22,13 @@ function reply(body: unknown, status = 200) {
 }
 
 function enrollmentAllowed(token: unknown) {
-  const expected = process.env.TACHYON_ENROLLMENT_TOKEN;
+  const file = process.env.TACHYON_ENROLLMENT_FILE;
+  let expected: string | undefined;
+  try {
+    expected = file ? readFileSync(file, "utf8").trim() : process.env.TACHYON_ENROLLMENT_TOKEN;
+  } catch {
+    return false;
+  }
   return Boolean(expected && /^[0-9a-f]{64}$/i.test(expected) && typeof token === "string" &&
     token.length === expected.length && Buffer.byteLength(token) === expected.length &&
     timingSafeEqual(Buffer.from(token), Buffer.from(expected)));
@@ -57,25 +64,25 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
   if (!body || typeof body !== "object") return reply({ error: "Invalid request" }, 400);
 
   const db = getDb();
-  const stored = db.select().from(passkeyOwner)
-    .where(eq(passkeyOwner.owner, 1)).get();
-  const credential: WebAuthnCredential | undefined = stored && {
-    ...stored, publicKey: new Uint8Array(stored.publicKey),
-  };
   const enrollment = action === "register-options" || action === "register";
-  if (enrollment && (credential || !enrollmentAllowed(body.token))) {
+  const enrolled = db.select({ id: passkeyCredential.id }).from(passkeyCredential).all();
+  const digest = typeof body.token === "string"
+    ? createHash("sha256").update(body.token).digest("hex") : "";
+  if (enrollment && (!enrollmentAllowed(body.token) ||
+      db.select().from(passkeyEnrollment).where(eq(passkeyEnrollment.digest, digest)).get())) {
     return reply({ error: "Enrollment unavailable" }, 403);
   }
-  if (!enrollment && !credential) return reply({ error: "Enroll your passkey first" }, 409);
+  if (!enrollment && !enrolled.length) return reply({ error: "Enroll your passkey first" }, 409);
 
   if (action === "register-options" || action === "login-options") {
     const options = enrollment
       ? await generateRegistrationOptions({
         rpName: "Tachyon", rpID, userName: "owner", attestationType: "none",
+        excludeCredentials: enrolled,
         authenticatorSelection: { residentKey: "required", userVerification: "required" },
       })
       : await generateAuthenticationOptions({
-        rpID, allowCredentials: [{ id: credential!.id }], userVerification: "required",
+        rpID, allowCredentials: enrolled, userVerification: "required",
       });
     const id = randomBytes(32).toString("hex");
     const now = Date.now();
@@ -113,16 +120,28 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ac
       const result = await verifyRegistrationResponse({ ...expected, response: body.response });
       if (!result.verified || !result.registrationInfo) return reply({ error: "Passkey verification failed" }, 401);
       const registered = result.registrationInfo.credential;
-      const inserted = db.insert(passkeyOwner).values({
-        owner: 1, id: registered.id, publicKey: Buffer.from(registered.publicKey), counter: registered.counter,
-      }).onConflictDoNothing().run();
-      if (!inserted.changes) return reply({ error: "Enrollment unavailable" }, 403);
+      const inserted = db.transaction((tx) => {
+        if (!enrollmentAllowed(body.token) ||
+            tx.select().from(passkeyEnrollment).where(eq(passkeyEnrollment.digest, digest)).get()) return false;
+        const added = tx.insert(passkeyCredential).values({
+          id: registered.id, publicKey: Buffer.from(registered.publicKey), counter: registered.counter,
+        }).onConflictDoNothing().run();
+        if (!added.changes) return false;
+        tx.insert(passkeyEnrollment).values({ digest }).run();
+        return true;
+      });
+      if (!inserted) return reply({ error: "Enrollment unavailable or passkey already registered" }, 403);
     } else {
-      const result = await verifyAuthenticationResponse({ ...expected, response: body.response, credential: credential! });
+      const credentialId = body.response?.id;
+      if (typeof credentialId !== "string") return reply({ error: "Passkey verification failed" }, 401);
+      const stored = db.select().from(passkeyCredential).where(eq(passkeyCredential.id, credentialId)).get();
+      if (!stored) return reply({ error: "Passkey verification failed" }, 401);
+      const credential: WebAuthnCredential = { ...stored, publicKey: new Uint8Array(stored.publicKey) };
+      const result = await verifyAuthenticationResponse({ ...expected, response: body.response, credential });
       if (!result.verified) return reply({ error: "Passkey verification failed" }, 401);
-      const updated = db.update(passkeyOwner).set({ counter: result.authenticationInfo.newCounter })
-        .where(and(eq(passkeyOwner.owner, 1), eq(passkeyOwner.id, credential!.id),
-          eq(passkeyOwner.counter, credential!.counter))).run();
+      const updated = db.update(passkeyCredential).set({ counter: result.authenticationInfo.newCounter })
+        .where(and(eq(passkeyCredential.id, credential.id),
+          eq(passkeyCredential.counter, credential.counter))).run();
       if (!updated.changes) return reply({ error: "Sign in again" }, 409);
     }
   } catch {
