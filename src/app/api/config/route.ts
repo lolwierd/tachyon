@@ -1,3 +1,4 @@
+import { passkeyOrigin } from "@/lib/server/passkey-session";
 import { NextResponse } from "next/server";
 import { isNsfwEnabled } from "@/lib/server/config";
 
@@ -24,7 +25,7 @@ export function GET() {
         // Short client cache so a container restart with a flipped flag
         // becomes visible to PWAs within a minute without requiring a
         // hard reload. The value is cheap to recompute.
-        "Cache-Control": "public, max-age=60, must-revalidate",
+        "Cache-Control": passkeyOrigin() ? "private, no-store" : "public, max-age=60, must-revalidate",
       },
     },
   );

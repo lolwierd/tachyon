@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, real, primaryKey, unique, index, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sqliteTable, blob, text, integer, real, primaryKey, unique, index, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { relations, sql } from "drizzle-orm";
 
 
@@ -435,3 +435,17 @@ export const workerHeartbeat = sqliteTable("worker_heartbeat", {
   version: text("version"),
   lastSeenAt: integer("last_seen_at", { mode: "timestamp" }).notNull(),
 });
+
+export const passkeyOwner = sqliteTable("passkey_owner", {
+  owner: integer("owner").primaryKey(),
+  id: text("id").notNull(),
+  publicKey: blob("public_key", { mode: "buffer" }).notNull(),
+  counter: integer("counter").notNull(),
+});
+
+export const passkeyChallenge = sqliteTable("passkey_challenge", {
+  id: text("id").primaryKey(),
+  challenge: text("challenge").notNull(),
+  enrollment: integer("enrollment", { mode: "boolean" }).notNull(),
+  expires: integer("expires").notNull(),
+}, (table) => [index("passkey_challenge_expires_idx").on(table.expires)]);

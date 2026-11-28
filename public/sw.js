@@ -90,11 +90,14 @@ self.addEventListener("install", (event) => {
             .open(NAV_CACHE)
             .then((cache) =>
                 Promise.all(
-                    APP_SHELL.map((url) =>
-                        cache.add(url).catch(() => {
-                            // Best-effort: /cache may not exist on older builds.
-                        }),
-                    ),
+                    APP_SHELL.map(async (url) => {
+                        try {
+                            const response = await fetch(url);
+                            if (response.ok && !response.redirected) await cache.put(url, response);
+                        } catch {
+                            // App shell warm-up is best-effort.
+                        }
+                    }),
                 ),
             )
             .then(() => self.skipWaiting()),
@@ -142,6 +145,8 @@ self.addEventListener("fetch", (event) => {
         return;
     }
 
+    if (url.pathname === "/login" || url.pathname.startsWith("/api/passkey/")) return;
+
     if (request.mode === "navigate") {
         // Network-first is required: cached HTML references hashed
         // /_next/static/* assets that change on every deploy. Serving stale
@@ -157,7 +162,7 @@ self.addEventListener("fetch", (event) => {
     }
 
     if (url.pathname.startsWith("/api/media/page") || request.destination === "image") {
-        event.respondWith(cacheFirst(request, MEDIA_CACHE));
+        respondWithCached(event, MEDIA_CACHE);
         return;
     }
 
@@ -168,7 +173,7 @@ self.addEventListener("fetch", (event) => {
     // here is safe because the hashes change on every deploy, and the whole
     // bucket is discarded when the SW VERSION bumps on the next release.
     if (url.pathname.startsWith("/_next/static/")) {
-        event.respondWith(cacheFirst(request, STATIC_CACHE));
+        respondWithCached(event, STATIC_CACHE);
         return;
     }
 
@@ -323,7 +328,14 @@ async function evictUrls(urls) {
     return removed;
 }
 
-async function cacheFirst(request, cacheName) {
+function respondWithCached(event, cacheName) {
+    let cacheWrite;
+    const response = cacheFirst(event.request, cacheName, (write) => { cacheWrite = write; });
+    event.respondWith(response);
+    event.waitUntil(response.then(() => cacheWrite, () => undefined));
+}
+
+async function cacheFirst(request, cacheName, keepCacheWrite) {
     const cache = await caches.open(cacheName);
     const cached = await cache.match(request);
     if (cached) {
@@ -332,8 +344,8 @@ async function cacheFirst(request, cacheName) {
 
     try {
         const response = await fetch(request);
-        if (response && response.ok) {
-            await cache.put(request, response.clone());
+        if (response && response.ok && !response.redirected && response.status !== 206) {
+            keepCacheWrite(cache.put(request, response.clone()).catch(() => undefined));
             return response;
         }
         // Cloudflare tunnel errors masquerade as successful HTTP responses.
@@ -409,7 +421,7 @@ async function networkFirst(request, cacheName) {
 
     try {
         const response = await fetch(request);
-        if (response && response.ok) {
+        if (response && response.ok && !response.redirected) {
             await cache.put(request, response.clone());
             return response;
         }

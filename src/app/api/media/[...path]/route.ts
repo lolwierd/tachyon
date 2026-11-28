@@ -1,3 +1,4 @@
+import { passkeyOrigin } from "@/lib/server/passkey-session";
 import { NextRequest, NextResponse } from "next/server";
 import {
   buildUpstreamMediaHeaders,
@@ -119,7 +120,7 @@ function coverResponse(result: Awaited<ReturnType<typeof cacheRemotePage>>) {
     headers: {
       "Content-Type": result.contentType,
       "Content-Length": String(result.data.byteLength),
-      "Cache-Control": "public, max-age=31536000, immutable",
+      "Cache-Control": passkeyOrigin() ? "private, no-store" : "public, max-age=31536000, immutable",
       "X-Content-Type-Options": "nosniff",
       "X-Cache": result.fromCache ? "HIT" : "MISS",
     },
@@ -317,7 +318,7 @@ async function handlePage(
       headers: {
         "Content-Type": cached.contentType,
         "Content-Length": String(cached.size),
-        "Cache-Control": "public, max-age=31536000, immutable",
+        "Cache-Control": passkeyOrigin() ? "private, no-store" : "public, max-age=31536000, immutable",
         "X-Content-Type-Options": "nosniff",
         "X-Cache": "HIT",
       },
@@ -358,7 +359,7 @@ async function handlePage(
       headers: {
         "Content-Type": result.contentType,
         "Content-Length": String(result.data.byteLength),
-        "Cache-Control": "public, max-age=31536000, immutable",
+        "Cache-Control": passkeyOrigin() ? "private, no-store" : "public, max-age=31536000, immutable",
         "X-Content-Type-Options": "nosniff",
         "X-Cache": result.fromCache ? "HIT" : "MISS",
       },
